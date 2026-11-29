@@ -63,7 +63,11 @@ function formatElapsedTime(ms: number): string {
 export default function App() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const shakeTargetRef = useRef<HTMLDivElement | null>(null);
-  const shakeAnimRef = useRef<Animation | null>(null);
+  const shakeStateRef = useRef<{
+    startMs: number;
+    durationMs: number;
+    amplitudePx: number;
+  } | null>(null);
   const engineRef = useRef<CppWasmEngine | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -98,34 +102,53 @@ export default function App() {
     portraitWidth: 340,
   });
 
-  /** Triggers a brief architectural impact shake alongside the line-clear sound. */
-  const triggerScreenShake = useCallback((isQuad: boolean) => {
+  /** Updates GPU transform on `shakeTargetRef` synchronously with the 60fps loop. */
+  const applyShakeTransform = useCallback((now = performance.now()) => {
     const el = shakeTargetRef.current;
-    if (!el || typeof el.animate !== 'function') return;
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
+    const shake = shakeStateRef.current;
+    if (!el) return;
+    if (!shake) {
+      if (el.style.transform !== '') {
+        el.style.transform = '';
+      }
       return;
     }
 
-    shakeAnimRef.current?.cancel();
-    const amp = isQuad ? 8 : 5;
-    shakeAnimRef.current = el.animate(
-      [
-        { transform: 'translate3d(0, 0, 0)' },
-        { transform: `translate3d(${-amp}px, ${Math.round(amp * 0.5)}px, 0)` },
-        { transform: `translate3d(${amp}px, ${-Math.round(amp * 0.5)}px, 0)` },
-        { transform: `translate3d(${-Math.round(amp * 0.6)}px, ${Math.round(amp * 0.35)}px, 0)` },
-        { transform: `translate3d(${Math.round(amp * 0.4)}px, ${-Math.round(amp * 0.2)}px, 0)` },
-        { transform: 'translate3d(0, 0, 0)' },
-      ],
-      {
-        duration: isQuad ? 280 : 220,
-        easing: 'ease-out',
-      }
-    );
+    const elapsed = now - shake.startMs;
+    if (elapsed >= shake.durationMs) {
+      shakeStateRef.current = null;
+      el.style.transform = '';
+      return;
+    }
+
+    const progress = Math.max(0, elapsed / shake.durationMs);
+    const decay = Math.pow(1 - progress, 1.3);
+    const angle = progress * Math.PI * 7;
+    const dx = Math.cos(angle) * shake.amplitudePx * decay;
+    const dy = Math.sin(angle * 0.85) * shake.amplitudePx * 0.55 * decay;
+    el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
   }, []);
+
+  /** Triggers a brief architectural impact shake alongside the line-clear sound. */
+  const triggerScreenShake = useCallback(
+    (isQuad: boolean) => {
+      if (
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        return;
+      }
+
+      const now = performance.now();
+      shakeStateRef.current = {
+        startMs: now,
+        durationMs: isQuad ? 420 : 320,
+        amplitudePx: isQuad ? 12 : 8,
+      };
+      applyShakeTransform(now);
+    },
+    [applyShakeTransform]
+  );
 
   /** Pulls fresh state from C++ WASM, updates React HUD, and fires audio cues/shake. */
   const syncFromSnapshot = useCallback(
@@ -315,12 +338,13 @@ export default function App() {
         engine.tick(dt);
         syncFromSnapshot(engine.getSnapshot());
       }
+      applyShakeTransform();
       rafId = requestAnimationFrame(frame);
     };
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [wasmReady, syncFromSnapshot]);
+  }, [wasmReady, syncFromSnapshot, applyShakeTransform]);
 
   // Global keyboard handler routing Arrow keys, WASD, and shortcuts straight to C++
   useEffect(() => {
@@ -569,75 +593,81 @@ export default function App() {
         ) : layout.portraitPhone ? (
           /* Portrait Phone Single-Column Layout: Next -> Playing Field -> Score & Level -> Touch Pad */
           <div
-            ref={shakeTargetRef}
             className="flex flex-col items-center justify-between h-full"
             style={{ width: `${layout.portraitWidth}px`, gap: `${layout.gapPx}px` }}
           >
-            {/* 1. Compact Top Next Shape Bar + Quick Controls */}
-            <header className="w-full flex items-center justify-between gap-2 px-3 py-1 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-xs text-zinc-300 whitespace-nowrap">{t.next}</span>
-                <div className="bg-[#121418] border border-white/[0.06] rounded p-0.5 shrink-0">
-                  <NextPieceCanvas
-                    nextGrid={snapshotRef.current?.nextGrid ?? null}
-                    frameVersion={frameVersion}
-                    size={layout.previewSize}
-                  />
+            {/* Shaken game stage above the stationary touch controls */}
+            <div
+              ref={shakeTargetRef}
+              className="flex-1 min-h-0 w-full flex flex-col items-center justify-between will-change-transform"
+              style={{ gap: `${layout.gapPx}px` }}
+            >
+              {/* 1. Compact Top Next Shape Bar + Quick Controls */}
+              <header className="w-full flex items-center justify-between gap-2 px-3 py-1 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-xs text-zinc-300 whitespace-nowrap">{t.next}</span>
+                  <div className="bg-[#121418] border border-white/[0.06] rounded p-0.5 shrink-0">
+                    <NextPieceCanvas
+                      nextGrid={snapshotRef.current?.nextGrid ?? null}
+                      frameVersion={frameVersion}
+                      size={layout.previewSize}
+                    />
+                  </div>
                 </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(gameState === GameState.PLAYING || gameState === GameState.PAUSED) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleTogglePause}
+                        aria-label={gameState === GameState.PAUSED ? t.resume : t.pause}
+                        className="p-2 rounded-md bg-white/[0.07] text-zinc-200 hover:text-white transition-colors cursor-pointer"
+                      >
+                        {gameState === GameState.PAUSED ? (
+                          <Play className="w-4 h-4" />
+                        ) : (
+                          <Pause className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStart}
+                        aria-label={t.restartAriaLabel}
+                        className="p-2 rounded-md border border-white/10 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    aria-label={muted ? t.unmuteAudio : t.muteAudio}
+                    className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  >
+                    {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+                </div>
+              </header>
+
+              {/* 2. Primary Visual Anchor: 10x20 Playing Field */}
+              <div className="flex-1 min-h-0 flex items-center justify-center w-full">
+                {boardElement}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {(gameState === GameState.PLAYING || gameState === GameState.PAUSED) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleTogglePause}
-                      aria-label={gameState === GameState.PAUSED ? t.resume : t.pause}
-                      className="p-2 rounded-md bg-white/[0.07] text-zinc-200 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {gameState === GameState.PAUSED ? (
-                        <Play className="w-4 h-4" />
-                      ) : (
-                        <Pause className="w-4 h-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleStart}
-                      aria-label={t.restartAriaLabel}
-                      className="p-2 rounded-md border border-white/10 text-zinc-300 hover:text-white transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  aria-label={muted ? t.unmuteAudio : t.muteAudio}
-                  className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
-                >
-                  {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-              </div>
-            </header>
-
-            {/* 2. Primary Visual Anchor: 10x20 Playing Field */}
-            <div className="flex-1 min-h-0 flex items-center justify-center w-full">
-              {boardElement}
-            </div>
-
-            {/* 3. Score & Level Strip (No Elapsed Time in Portrait Phone Mode) */}
-            <div className="w-full flex items-center justify-between gap-4 px-3 py-1.5 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
-              <div className="flex items-baseline gap-2 text-xs text-zinc-300">
-                <span className="text-zinc-400">{t.levelShort}</span>
-                <span className="font-mono-tabular font-normal text-white text-sm">{level}</span>
-              </div>
-              <div className="flex items-baseline justify-end gap-2.5 text-right">
-                <span className="text-xs text-zinc-400">{t.score}</span>
-                <span className="font-mono-tabular text-white text-sm">
-                  {score.toLocaleString(t.locale)}
-                </span>
+              {/* 3. Score & Level Strip (No Elapsed Time in Portrait Phone Mode) */}
+              <div className="w-full flex items-center justify-between gap-4 px-3 py-1.5 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
+                <div className="flex items-baseline gap-2 text-xs text-zinc-300">
+                  <span className="text-zinc-400">{t.levelShort}</span>
+                  <span className="font-mono-tabular font-normal text-white text-sm">{level}</span>
+                </div>
+                <div className="flex items-baseline justify-end gap-2.5 text-right">
+                  <span className="text-xs text-zinc-400">{t.score}</span>
+                  <span className="font-mono-tabular text-white text-sm">
+                    {score.toLocaleString(t.locale)}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -654,7 +684,7 @@ export default function App() {
         ) : (
           <div
             ref={shakeTargetRef}
-            className="flex items-stretch justify-center"
+            className="flex items-stretch justify-center will-change-transform"
             style={{ gap: `${layout.gapPx}px` }}
           >
             {/* Primary Anchor: 10x20 Playing Field framed by Carved Grey Marble */}
