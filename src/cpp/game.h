@@ -427,8 +427,10 @@ public:
 
   int32_t gravity_interval_ms()
   {
-    const int32_t SPEEDUP_MS = 100;
-    return max(75, 800 - (level - 1) * SPEEDUP_MS);
+    // Official exponential function for drop speed per level
+    // Clamped at level 10 (ca. 60ms delay per row)
+    const auto l = min<int32_t>(level, 10) - 1;
+    return 1000 * std::pow(0.8f - (l * 0.007f), l);
   }
 
   void onKeyPressed(int32_t key_code)
