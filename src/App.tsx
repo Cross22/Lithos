@@ -12,8 +12,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX, RotateCcw, Pause, Play } from 'lucide-react';
-import { CppWasmEngine, GameSnapshot, GameState, GameStateValue } from './wasm/engine';
+import {
+  CppWasmEngine,
+  GameSnapshot,
+  GameState,
+  GameStateValue,
+  WasmEvent,
+} from './wasm/engine';
 import { GameCanvas, NextPieceCanvas } from './components/GameCanvas';
+import { TouchPad } from './components/TouchPad';
 import { soundEngine } from './audio/sound';
 import { detectBrowserLanguage, getTranslations, Language } from './i18n';
 
@@ -55,6 +62,8 @@ function formatElapsedTime(ms: number): string {
 
 export default function App() {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const shakeTargetRef = useRef<HTMLDivElement | null>(null);
+  const shakeAnimRef = useRef<Animation | null>(null);
   const engineRef = useRef<CppWasmEngine | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -80,27 +89,65 @@ export default function App() {
   const [layout, setLayout] = useState({
     tileSize: 32,
     borderPx: 22,
-    hudWidth: 292,
+    hudWidth: 300,
     gapPx: 32,
     previewSize: 176,
     compact: false,
+    portraitPhone: false,
+    touchPadHeight: 164,
+    portraitWidth: 340,
   });
 
-  /** Pulls fresh state from C++ WASM, updates React HUD, and fires audio cues/music. */
-  const syncFromSnapshot = useCallback((snap: GameSnapshot) => {
-    snapshotRef.current = snap;
-    setGameState(snap.state);
-    setScore(snap.score);
-    setHighScore(snap.highScore);
-    setLines(snap.lines);
-    setLevel(snap.level);
-    setElapsedMs(snap.elapsedMs);
-    setFrameVersion((v) => (v + 1) & 0x3fffffff);
-    soundEngine.syncGameState(snap.state);
-    if (snap.events !== 0) {
-      soundEngine.playEvents(snap.events);
+  /** Triggers a brief architectural impact shake alongside the line-clear sound. */
+  const triggerScreenShake = useCallback((isQuad: boolean) => {
+    const el = shakeTargetRef.current;
+    if (!el || typeof el.animate !== 'function') return;
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
     }
+
+    shakeAnimRef.current?.cancel();
+    const amp = isQuad ? 8 : 5;
+    shakeAnimRef.current = el.animate(
+      [
+        { transform: 'translate3d(0, 0, 0)' },
+        { transform: `translate3d(${-amp}px, ${Math.round(amp * 0.5)}px, 0)` },
+        { transform: `translate3d(${amp}px, ${-Math.round(amp * 0.5)}px, 0)` },
+        { transform: `translate3d(${-Math.round(amp * 0.6)}px, ${Math.round(amp * 0.35)}px, 0)` },
+        { transform: `translate3d(${Math.round(amp * 0.4)}px, ${-Math.round(amp * 0.2)}px, 0)` },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      {
+        duration: isQuad ? 280 : 220,
+        easing: 'ease-out',
+      }
+    );
   }, []);
+
+  /** Pulls fresh state from C++ WASM, updates React HUD, and fires audio cues/shake. */
+  const syncFromSnapshot = useCallback(
+    (snap: GameSnapshot) => {
+      snapshotRef.current = snap;
+      setGameState(snap.state);
+      setScore(snap.score);
+      setHighScore(snap.highScore);
+      setLines(snap.lines);
+      setLevel(snap.level);
+      setElapsedMs(snap.elapsedMs);
+      setFrameVersion((v) => (v + 1) & 0x3fffffff);
+      soundEngine.syncGameState(snap.state);
+      if (snap.events !== 0) {
+        soundEngine.playEvents(snap.events);
+        if ((snap.events & (WasmEvent.CLEAR | WasmEvent.QUAD)) !== 0) {
+          triggerScreenShake((snap.events & WasmEvent.QUAD) !== 0);
+        }
+      }
+    },
+    [triggerScreenShake]
+  );
 
   // Keep HTML lang attribute and UI language synced with browser language settings
   useEffect(() => {
@@ -149,6 +196,51 @@ export default function App() {
       const availW = Math.max(280, rect.width);
       const availH = Math.max(240, rect.height);
 
+      const portraitPhone = availH > availW && availW < 640;
+
+      if (portraitPhone) {
+        const topBarH = Math.max(50, Math.min(62, Math.round(availH * 0.076)));
+        const scoreBarH = 36;
+        const touchPadHeight = Math.max(132, Math.min(188, Math.round(availH * 0.22)));
+        const gapPx = availH >= 740 ? 10 : 6;
+        const outerPad = availH >= 740 ? 16 : 10;
+
+        const boardAreaH = Math.max(
+          180,
+          availH - topBarH - scoreBarH - touchPadHeight - gapPx * 3 - outerPad
+        );
+        const boardAreaW = Math.max(160, availW - 16);
+
+        let tileSize = Math.floor(Math.min(boardAreaW / 11.04, boardAreaH / 21.04));
+        tileSize = Math.max(10, Math.min(44, tileSize));
+
+        let borderPx = Math.max(8, Math.round(tileSize * 0.52));
+        while (
+          tileSize > 10 &&
+          (BOARD_ROWS * tileSize + borderPx * 2 > boardAreaH ||
+            BOARD_COLS * tileSize + borderPx * 2 > boardAreaW)
+        ) {
+          tileSize -= 1;
+          borderPx = Math.max(8, Math.round(tileSize * 0.52));
+        }
+
+        const boardOuterW = BOARD_COLS * tileSize + borderPx * 2;
+        const portraitWidth = Math.min(availW - 12, Math.max(boardOuterW, 320), 440);
+
+        setLayout({
+          tileSize,
+          borderPx,
+          hudWidth: portraitWidth,
+          gapPx,
+          previewSize: topBarH - 12,
+          compact: true,
+          portraitPhone: true,
+          touchPadHeight,
+          portraitWidth,
+        });
+        return;
+      }
+
       const compact = availW < 640;
       const hudWidth =
         availW >= 960 ? 300 : availW >= 640 ? 258 : Math.max(164, Math.floor(availW * 0.41));
@@ -185,7 +277,17 @@ export default function App() {
         borderPx = Math.max(10, Math.round(tileSize * 0.72));
       }
 
-      setLayout({ tileSize, borderPx, hudWidth, gapPx, previewSize, compact });
+      setLayout({
+        tileSize,
+        borderPx,
+        hudWidth,
+        gapPx,
+        previewSize,
+        compact,
+        portraitPhone: false,
+        touchPadHeight: 164,
+        portraitWidth: 340,
+      });
     };
 
     computeLayout();
@@ -309,14 +411,152 @@ export default function App() {
     setMuted(nextMuted);
   };
 
+  /** Routes triangular touch pad and rotate button events into C++. */
+  const handleTouchKeyEvent = useCallback(
+    (keyCode: number, isDown: boolean) => {
+      soundEngine.unlock();
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.onKeyEvent(keyCode, isDown);
+      syncFromSnapshot(engine.getSnapshot());
+    },
+    [syncFromSnapshot]
+  );
+
   const boardInnerW = layout.tileSize * BOARD_COLS;
   const boardInnerH = layout.tileSize * BOARD_ROWS;
+
+  const boardElement = (
+    <div className="flex items-center justify-center shrink-0">
+      <div
+        className="marble-frame rounded-[6px] relative"
+        style={{ padding: `${layout.borderPx}px` }}
+        aria-label={t.boardAriaLabel}
+      >
+        <div
+          className="marble-well-recess relative bg-[#0B0D10] overflow-hidden"
+          style={{
+            width: `${boardInnerW}px`,
+            height: `${boardInnerH}px`,
+          }}
+        >
+          <GameCanvas
+            tileSize={layout.tileSize}
+            cols={BOARD_COLS}
+            rows={BOARD_ROWS}
+            renderGrid={snapshotRef.current?.renderGrid ?? null}
+            frameVersion={frameVersion}
+          />
+
+          {/* Loading WebAssembly Engine State */}
+          {!wasmReady && !loadError && (
+            <div className="absolute inset-0 bg-[#0B0D10]/86 flex flex-col items-center justify-center px-4 text-center">
+              <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed">
+                {t.loadingEngine}
+              </p>
+            </div>
+          )}
+
+          {/* Title Menu Overlay */}
+          {wasmReady && gameState === GameState.TITLE && (
+            <div className="absolute inset-0 bg-[#0B0D10]/86 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
+              <h1 className="font-display text-xl sm:text-2xl tracking-tight text-white mb-4">
+                Lithos
+              </h1>
+              <p className="text-xs sm:text-[13px] text-zinc-300 max-w-[260px] leading-relaxed mb-6">
+                {t.titleTagline}
+              </p>
+              <button
+                type="button"
+                onClick={handleStart}
+                className="px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                {t.startGame}
+              </button>
+              {!layout.portraitPhone && (
+                <p className="mt-5 text-[11px] sm:text-xs text-zinc-400 leading-relaxed">
+                  {t.startHint}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Paused Overlay */}
+          {wasmReady && gameState === GameState.PAUSED && (
+            <div className="absolute inset-0 bg-[#0B0D10]/82 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
+              <h2 className="font-display text-lg sm:text-xl tracking-tight text-white mb-3">
+                {t.pausedTitle}
+              </h2>
+              <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed mb-6">
+                {t.pausedSubtitle}
+              </p>
+              <div className="flex flex-col gap-3 w-full max-w-[196px]">
+                <button
+                  type="button"
+                  onClick={handleTogglePause}
+                  className="w-full px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {t.resume}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStart}
+                  className="w-full px-4 py-2.5 rounded-md border border-white/15 bg-white/5 text-zinc-200 text-xs sm:text-[13px] hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {t.restart}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Game Over Overlay */}
+          {wasmReady && gameState === GameState.GAME_OVER && (
+            <div className="absolute inset-0 bg-[#0B0D10]/88 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
+              <h2 className="font-display text-lg sm:text-xl tracking-tight text-white mb-3">
+                {t.gameOverTitle}
+              </h2>
+              <p className="text-xs text-zinc-400 leading-relaxed mb-5">
+                {t.formatLinesAndLevel(lines, level)}
+              </p>
+
+              <div className="w-full max-w-[228px] border-t border-b border-white/10 py-3 mb-6 space-y-3">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="text-zinc-400">{t.score}</span>
+                  <span className="font-mono-tabular text-white text-right">
+                    {score.toLocaleString(t.locale)}
+                  </span>
+                </div>
+                {!layout.portraitPhone && (
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="text-zinc-400">{t.timeShort}</span>
+                    <span className="font-mono-tabular text-white text-right">
+                      {formatElapsedTime(elapsedMs)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStart}
+                className="px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                {t.playAgain}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="h-dvh w-screen overflow-hidden bg-[#131518] text-[#F1F3F5] select-none flex flex-col">
       <main
         ref={stageRef}
-        className="flex-1 w-full h-full flex items-center justify-center p-2 sm:p-4 lg:p-6 overflow-hidden"
+        className={`flex-1 w-full h-full flex items-center justify-center overflow-hidden ${
+          layout.portraitPhone ? 'px-1.5 py-1.5' : 'p-2 sm:p-4 lg:p-6'
+        }`}
       >
         {loadError ? (
           <div className="max-w-md border border-white/10 bg-[#1B1E23] p-6 rounded-lg text-center">
@@ -325,129 +565,99 @@ export default function App() {
             </h1>
             <p className="text-xs sm:text-[13px] text-zinc-400 leading-relaxed">{loadError}</p>
           </div>
+        ) : layout.portraitPhone ? (
+          /* Portrait Phone Single-Column Layout: Next -> Playing Field -> Score & Level -> Touch Pad */
+          <div
+            ref={shakeTargetRef}
+            className="flex flex-col items-center justify-between h-full"
+            style={{ width: `${layout.portraitWidth}px`, gap: `${layout.gapPx}px` }}
+          >
+            {/* 1. Compact Top Next Shape Bar + Quick Controls */}
+            <header className="w-full flex items-center justify-between gap-2 px-3 py-1 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-xs text-zinc-300 whitespace-nowrap">{t.next}</span>
+                <div className="bg-[#121418] border border-white/[0.06] rounded p-0.5 shrink-0">
+                  <NextPieceCanvas
+                    nextGrid={snapshotRef.current?.nextGrid ?? null}
+                    frameVersion={frameVersion}
+                    size={layout.previewSize}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(gameState === GameState.PLAYING || gameState === GameState.PAUSED) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleTogglePause}
+                      aria-label={gameState === GameState.PAUSED ? t.resume : t.pause}
+                      className="p-2 rounded-md bg-white/[0.07] text-zinc-200 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {gameState === GameState.PAUSED ? (
+                        <Play className="w-4 h-4" />
+                      ) : (
+                        <Pause className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStart}
+                      aria-label={t.restartAriaLabel}
+                      className="p-2 rounded-md border border-white/10 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={muted ? t.unmuteAudio : t.muteAudio}
+                  className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+              </div>
+            </header>
+
+            {/* 2. Primary Visual Anchor: 10x20 Playing Field */}
+            <div className="flex-1 min-h-0 flex items-center justify-center w-full">
+              {boardElement}
+            </div>
+
+            {/* 3. Score & Level Strip (No Elapsed Time in Portrait Phone Mode) */}
+            <div className="w-full flex items-center justify-between gap-4 px-3 py-1.5 bg-[#1A1D22] border border-white/[0.08] rounded-md shrink-0">
+              <div className="flex items-baseline gap-2 text-xs text-zinc-300">
+                <span className="text-zinc-400">{t.levelShort}</span>
+                <span className="font-mono-tabular font-normal text-white text-sm">{level}</span>
+              </div>
+              <div className="flex items-baseline justify-end gap-2.5 text-right">
+                <span className="text-xs text-zinc-400">{t.score}</span>
+                <span className="font-mono-tabular text-white text-sm">
+                  {score.toLocaleString(t.locale)}
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Bottom Primary Input Cell: Triangular Touch Pad + Rotate Button */}
+            <div className="w-full shrink-0">
+              <TouchPad
+                heightPx={layout.touchPadHeight}
+                rotateLabel={t.rotateButton}
+                ariaLabel={t.touchPadAriaLabel}
+                onKeyEvent={handleTouchKeyEvent}
+              />
+            </div>
+          </div>
         ) : (
           <div
+            ref={shakeTargetRef}
             className="flex items-stretch justify-center"
             style={{ gap: `${layout.gapPx}px` }}
           >
             {/* Primary Anchor: 10x20 Playing Field framed by Carved Grey Marble */}
-            <div className="flex items-center justify-center shrink-0">
-              <div
-                className="marble-frame rounded-[6px] relative"
-                style={{ padding: `${layout.borderPx}px` }}
-                aria-label={t.boardAriaLabel}
-              >
-                <div
-                  className="marble-well-recess relative bg-[#0B0D10] overflow-hidden"
-                  style={{
-                    width: `${boardInnerW}px`,
-                    height: `${boardInnerH}px`,
-                  }}
-                >
-                  <GameCanvas
-                    tileSize={layout.tileSize}
-                    cols={BOARD_COLS}
-                    rows={BOARD_ROWS}
-                    renderGrid={snapshotRef.current?.renderGrid ?? null}
-                    frameVersion={frameVersion}
-                  />
-
-                  {/* Loading WebAssembly Engine State */}
-                  {!wasmReady && !loadError && (
-                    <div className="absolute inset-0 bg-[#0B0D10]/86 flex flex-col items-center justify-center px-4 text-center">
-                      <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed">
-                        {t.loadingEngine}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Title Menu Overlay */}
-                  {wasmReady && gameState === GameState.TITLE && (
-                    <div className="absolute inset-0 bg-[#0B0D10]/86 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
-                      <h1 className="font-display text-xl sm:text-2xl tracking-tight text-white mb-4">
-                        Lithos
-                      </h1>
-                      <p className="text-xs sm:text-[13px] text-zinc-300 max-w-[260px] leading-relaxed mb-6">
-                        {t.titleTagline}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={handleStart}
-                        className="px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                      >
-                        {t.startGame}
-                      </button>
-                      <p className="mt-5 text-[11px] sm:text-xs text-zinc-400 leading-relaxed">
-                        {t.startHint}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Paused Overlay */}
-                  {wasmReady && gameState === GameState.PAUSED && (
-                    <div className="absolute inset-0 bg-[#0B0D10]/82 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
-                      <h2 className="font-display text-lg sm:text-xl tracking-tight text-white mb-3">
-                        {t.pausedTitle}
-                      </h2>
-                      <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed mb-6">
-                        {t.pausedSubtitle}
-                      </p>
-                      <div className="flex flex-col gap-3 w-full max-w-[196px]">
-                        <button
-                          type="button"
-                          onClick={handleTogglePause}
-                          className="w-full px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {t.resume}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleStart}
-                          className="w-full px-4 py-2.5 rounded-md border border-white/15 bg-white/5 text-zinc-200 text-xs sm:text-[13px] hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {t.restart}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Game Over Overlay */}
-                  {wasmReady && gameState === GameState.GAME_OVER && (
-                    <div className="absolute inset-0 bg-[#0B0D10]/88 backdrop-blur-[2px] flex flex-col items-center justify-center px-4 text-center">
-                      <h2 className="font-display text-lg sm:text-xl tracking-tight text-white mb-3">
-                        {t.gameOverTitle}
-                      </h2>
-                      <p className="text-xs text-zinc-400 leading-relaxed mb-5">
-                        {t.formatLinesAndLevel(lines, level)}
-                      </p>
-
-                      <div className="w-full max-w-[228px] border-t border-b border-white/10 py-3 mb-6 space-y-3">
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="text-zinc-400">{t.score}</span>
-                          <span className="font-mono-tabular text-white text-right">
-                            {score.toLocaleString(t.locale)}
-                          </span>
-                        </div>
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="text-zinc-400">{t.timeShort}</span>
-                          <span className="font-mono-tabular text-white text-right">
-                            {formatElapsedTime(elapsedMs)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleStart}
-                        className="px-4 py-2.5 rounded-md bg-[#F1F3F5] text-[#131518] text-xs sm:text-[13px] hover:bg-white active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                      >
-                        {t.playAgain}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            {boardElement}
 
             {/* Right-Side HUD: Large Next Shape at Top, Right-Aligned Score & Elapsed Time, Controls */}
             <aside

@@ -35,6 +35,8 @@ export interface Translations {
   unmuteAudio: string;
   hudAriaLabel: string;
   pause: string;
+  rotateButton: string;
+  touchPadAriaLabel: string;
   controls: {
     move: string;
     rotate: string;
@@ -76,6 +78,8 @@ const TRANSLATIONS: Record<Language, Translations> = {
     unmuteAudio: 'Unmute audio',
     hudAriaLabel: 'Next shape, score, elapsed time, and game controls',
     pause: 'Pause',
+    rotateButton: 'Rotate',
+    touchPadAriaLabel: 'Triangular directional touch pad',
     controls: {
       move: 'Move',
       rotate: 'Rotate',
@@ -115,6 +119,8 @@ const TRANSLATIONS: Record<Language, Translations> = {
     unmuteAudio: 'Ton aktivieren',
     hudAriaLabel: 'Nächster Stein, Punkte, verstrichene Zeit und Steuerung',
     pause: 'Pause',
+    rotateButton: 'Drehen',
+    touchPadAriaLabel: 'Dreieckiges Steuerfeld',
     controls: {
       move: 'Bewegen',
       rotate: 'Drehen',

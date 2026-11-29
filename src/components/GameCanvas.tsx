@@ -256,7 +256,8 @@ export function NextPieceCanvas({ nextGrid, frameVersion, size = 160 }: NextPiec
       }
 
       if (pieceType >= 1 && pieceType <= 7 && maxR >= minR && maxC >= minC) {
-        const cellSize = Math.max(16, Math.floor((size - 16) / 4));
+        const pad = size >= 96 ? 16 : 6;
+        const cellSize = Math.max(6, Math.floor((size - pad) / 4));
         const spanW = (maxC - minC + 1) * cellSize;
         const spanH = (maxR - minR + 1) * cellSize;
         const offsetX = Math.floor((size - spanW) / 2);
