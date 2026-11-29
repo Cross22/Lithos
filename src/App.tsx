@@ -411,13 +411,14 @@ export default function App() {
     setMuted(nextMuted);
   };
 
-  /** Routes triangular touch pad and rotate button events into C++. */
-  const handleTouchKeyEvent = useCallback(
-    (keyCode: number, isDown: boolean) => {
+  /** Dispatches an atomic press+release key pulse from the touch pad or rotate button. */
+  const handleTouchKeyPulse = useCallback(
+    (keyCode: number) => {
       soundEngine.unlock();
       const engine = engineRef.current;
       if (!engine) return;
-      engine.onKeyEvent(keyCode, isDown);
+      engine.onKeyEvent(keyCode, true);
+      engine.onKeyEvent(keyCode, false);
       syncFromSnapshot(engine.getSnapshot());
     },
     [syncFromSnapshot]
@@ -640,13 +641,13 @@ export default function App() {
               </div>
             </div>
 
-            {/* 4. Bottom Primary Input Cell: Triangular Touch Pad + Rotate Button */}
+            {/* 4. Bottom Primary Input Cell: Rotate Button (Left) + Triangular Touch Pad */}
             <div className="w-full shrink-0">
               <TouchPad
                 heightPx={layout.touchPadHeight}
                 rotateLabel={t.rotateButton}
                 ariaLabel={t.touchPadAriaLabel}
-                onKeyEvent={handleTouchKeyEvent}
+                onKeyPulse={handleTouchKeyPulse}
               />
             </div>
           </div>
